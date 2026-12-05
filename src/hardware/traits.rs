@@ -16,6 +16,7 @@ pub trait LedInterface {
     fn set_alarm1(&mut self, state: PowerState);
     fn set_alarm2(&mut self, state: PowerState);
     fn set_alarm3(&mut self, state: PowerState);
+    fn set_alarm4(&mut self, state: PowerState);
 
     fn set_by_index(&mut self, index: usize, state: PowerState) {
         match index {
@@ -23,6 +24,7 @@ pub trait LedInterface {
             2 => self.set_alarm1(state),
             3 => self.set_alarm2(state),
             4 => self.set_alarm3(state),
+            5 => self.set_alarm4(state),
             _ => {}
         }
     }
@@ -53,7 +55,6 @@ pub trait SensorInterface {
     async fn read_alarms(&mut self) -> [u16; INTRUSION_CHANNELS_AMOUNT];
 
     async fn read_battery_voltage(&mut self) -> u16;
-    fn is_power_connected(&self) -> bool;
     fn is_housing_open(&self) -> bool;
 }
 

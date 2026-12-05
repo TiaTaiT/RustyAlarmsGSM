@@ -19,7 +19,6 @@ fn evaluate_monitor_update_detects_alarm_changes_and_tamper_edges() {
         SensorSnapshot {
             battery_level: BATTERY_UNDERVOLTAGE_THRESHOLD + 1,
             tamper_detected: true,
-            power_connected: false,
             adc_values: [1500, 500],
         },
     );
@@ -28,7 +27,6 @@ fn evaluate_monitor_update_detects_alarm_changes_and_tamper_edges() {
     assert!(update.alarms_changed);
     assert!(update.tamper_just_detected);
     assert_eq!(update.battery_level, BATTERY_UNDERVOLTAGE_THRESHOLD + 1);
-    assert!(!update.power_connected);
 }
 
 #[test]
@@ -43,7 +41,6 @@ fn apply_monitor_update_replaces_runtime_fields_without_touching_logic_state() {
         tamper_just_detected: false,
         battery_level: 4012,
         tamper_detected: true,
-        power_connected: false,
     };
 
     apply_monitor_update(&mut state, &update);

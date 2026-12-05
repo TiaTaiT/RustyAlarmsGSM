@@ -228,7 +228,6 @@ async fn monitor_task(mut sensors: SystemSensors) {
             let mut snapshot = RUNTIME_SNAPSHOT.lock().await;
             snapshot.battery_level = update.battery_level;
             snapshot.tamper_detected = update.tamper_detected;
-            snapshot.power_connected = update.power_connected;
             
             #[cfg(feature = "transmitter")]
             {
@@ -244,7 +243,6 @@ async fn monitor_task(mut sensors: SystemSensors) {
 async fn read_sensor_snapshot(sensors: &mut SystemSensors) -> SensorSnapshot {
     let battery_level = sensors.read_battery_voltage().await;
     let tamper_detected = sensors.is_housing_open();
-    let power_connected = sensors.is_power_connected();
 
     #[cfg(feature = "transmitter")]
     let adc_values = sensors.read_alarms().await;
@@ -255,7 +253,6 @@ async fn read_sensor_snapshot(sensors: &mut SystemSensors) -> SensorSnapshot {
     SensorSnapshot {
         battery_level,
         tamper_detected,
-        power_connected,
         adc_values,
     }
 }
@@ -405,6 +402,7 @@ async fn run_logic(
                 leds.set_alarm1(PowerState::Off);
                 leds.set_alarm2(PowerState::Off);
                 leds.set_alarm3(PowerState::Off);
+                leds.set_alarm4(PowerState::Off);
 
                 #[cfg(feature = "receiver")]
                 {
@@ -509,6 +507,7 @@ async fn apply_logic_actions(
                         leds.set_alarm1(if alarms[0] { PowerState::On } else { PowerState::Off });
                         leds.set_alarm2(if alarms[1] { PowerState::On } else { PowerState::Off });
                         leds.set_alarm3(if alarms[2] { PowerState::On } else { PowerState::Off });
+                        leds.set_alarm4(if alarms[3] { PowerState::On } else { PowerState::Off });
                     }
                 }
             }

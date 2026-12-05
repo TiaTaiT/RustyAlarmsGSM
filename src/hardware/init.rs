@@ -62,20 +62,21 @@ pub fn init() -> Hardware {
         // !!!!
         // The next board revision uses PB2 instead of PB1 for the pull-up, so we set it high here to avoid floating inputs on the current revision
         // !!!!
-        alarms_pullup: Output::new(p.PB1, Level::High, Speed::Low),
-        is_sms_option: Input::new(p.PB7, Pull::None),
+        alarms_pullup: Output::new(p.PB2, Level::High, Speed::Low),
+        is_sms_option: Input::new(p.PB5, Pull::None),
     };
 
     let modem_ctrl = ModemControl {
-        dc_power: Output::new(p.PB4, Level::High, Speed::Low),
-        power_key: Output::new(p.PB6, Level::Low, Speed::Low),
+        dc_power: Output::new(p.PC13, Level::High, Speed::Low),
+        power_key: Output::new(p.PB7, Level::Low, Speed::Low),
     };
 
     let leds = StatusLeds {
         sys_led: Output::new(p.PB12, Level::Low, Speed::Low),
-        alarm1_led: Output::new(p.PB13, Level::Low, Speed::Low),
-        alarm2_led: Output::new(p.PB14, Level::Low, Speed::Low),
-        alarm3_led: Output::new(p.PB15, Level::Low, Speed::Low),
+        alarm1_led: Output::new(p.PA8, Level::Low, Speed::Low),
+        alarm2_led: Output::new(p.PB15, Level::Low, Speed::Low),
+        alarm3_led: Output::new(p.PB14, Level::Low, Speed::Low),
+        alarm4_led: Output::new(p.PB13, Level::Low, Speed::Low),
     };
 
     let mut config_u1 = UartConfig::default();
@@ -109,15 +110,13 @@ pub fn init() -> Hardware {
 
     let adc = Adc::new(p.ADC1, Irqs);
     let battery_pin = p.PB0.degrade_adc();
-    let power_good_pin = Input::new(p.PB11, Pull::None);
-    let tamper_pin = Input::new(p.PB5, Pull::None);
+    let tamper_pin = Input::new(p.PB6, Pull::None);
 
     #[cfg(feature = "transmitter")]
     let sensors = SystemSensors {
         alarms: [p.PA5.degrade_adc(), p.PA6.degrade_adc()],
         adc,
         battery_pin,
-        power_good_pin,
         tamper_pin,
     };
 
@@ -125,7 +124,6 @@ pub fn init() -> Hardware {
     let sensors = SystemSensors {
         adc,
         battery_pin,
-        power_good_pin,
         tamper_pin,
     };
 

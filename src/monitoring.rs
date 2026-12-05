@@ -10,7 +10,6 @@ use crate::system_state::SystemState;
 pub struct SensorSnapshot {
     pub battery_level: u16,
     pub tamper_detected: bool,
-    pub power_connected: bool,
     pub adc_values: [u16; INTRUSION_CHANNELS_AMOUNT],
 }
 
@@ -21,7 +20,6 @@ pub struct MonitorUpdate {
     pub tamper_just_detected: bool,
     pub battery_level: u16,
     pub tamper_detected: bool,
-    pub power_connected: bool,
 }
 
 pub fn evaluate_monitor_update(
@@ -40,7 +38,6 @@ pub fn evaluate_monitor_update(
         tamper_just_detected: snapshot.tamper_detected && !previous.tamper_detected,
         battery_level: snapshot.battery_level,
         tamper_detected: snapshot.tamper_detected,
-        power_connected: snapshot.power_connected,
     }
 }
 
@@ -49,7 +46,6 @@ pub fn apply_monitor_update(state: &mut SystemState, update: &MonitorUpdate) {
     state.current_alarms = update.current_alarms;
     state.battery_level = update.battery_level;
     state.tamper_detected = update.tamper_detected;
-    state.power_connected = update.power_connected;
 }
 
 fn build_alarm_state(
