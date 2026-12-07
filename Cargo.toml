@@ -22,9 +22,9 @@ embassy-executor = { version = "0.10.0", features = ["executor-thread", "platfor
 embassy-stm32 = { version = "0.6.0", features = ["stm32l072cb", "time-driver-any", "memory-x", "unstable-pac", "exti"] }
 
 # Async time support
-embassy-time = { version = "0.5.0" }
-embassy-sync = { version = "0.8" }
-embassy-usb = { version = "0.6" }
+embassy-time = { version = "0.5.2" }
+embassy-sync = { version = "0.9" }
+embassy-usb = { version = "0.7" }
 # Support crates for Cortex-M0 hardware
 cortex-m = { version = "0.7.10", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.7"
