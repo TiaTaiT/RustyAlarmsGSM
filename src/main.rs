@@ -96,90 +96,108 @@ async fn main(spawner: Spawner) {
 
     spawner.spawn(system_monitor_task().unwrap());
 
-    let driver = hw.usb_driver.take().unwrap();
-    spawner.spawn(usb_task(driver).unwrap());
+    let usb_peripherals = hw.usb_peripherals.take().unwrap();
+    spawner.spawn(usb_task(usb_peripherals).unwrap());
+}
+
+fn drain_usb_pipes() {
+    let mut tmp = [0u8; 64];
+    while USB_RX_PIPE.try_read(&mut tmp).is_ok() {}
+    while USB_TX_PIPE.try_read(&mut tmp).is_ok() {}
 }
 
 #[embassy_executor::task]
-async fn usb_task(driver: hardware::BoardUsbDriver) {
+async fn usb_task(mut usb_hw: hardware::UsbPeripherals) {
     let res = USB_STATE.init(hardware::UsbResources::new());
-    let (mut device, serial) = hardware::build_usb(driver, res);
-    embassy_futures::join::join(device.run(), async {
-        let (mut sender, mut receiver) = serial.split();
-        loop {
-            // Wait for physical USB connection
-            while !hardware::USB_CONNECTED.load(core::sync::atomic::Ordering::Relaxed) {
-                hardware::USB_STATE_SIGNAL.wait().await;
-            }
 
-            // Wait for terminal connection (DTR), but abort if physically disconnected
-            let wait_conn = sender.wait_connection();
-            let wait_disconn = async {
+    loop {
+        hardware::USB_CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+        hardware::usb_hw_power_off();
+        drain_usb_pipes();
+
+        // Sleep on EXTI1 until USB VBUS (PB1) goes high
+        usb_hw.vbus.wait_for_high().await;
+        Timer::after(Duration::from_millis(50)).await;
+        if usb_hw.vbus.is_low() {
+            continue;
+        }
+
+        info!("USB VBUS detected on PB1, powering on USB block");
+        drain_usb_pipes();
+        hardware::usb_hw_power_on();
+        hardware::USB_CONNECTED.store(true, core::sync::atomic::Ordering::Relaxed);
+        CMD_CHANNEL.send(Command::UsbConnected).await;
+
+        {
+            let driver = embassy_stm32::usb::Driver::new(
+                usb_hw.usb.reborrow(),
+                hardware::Irqs,
+                usb_hw.dp.reborrow(),
+                usb_hw.dm.reborrow(),
+            );
+            let mut cdc_state = embassy_usb::class::cdc_acm::State::new();
+            let (mut device, serial) = hardware::build_usb(driver, res, &mut cdc_state);
+
+            let wait_unplug = async {
                 loop {
-                    hardware::USB_STATE_SIGNAL.wait().await;
-                    if !hardware::USB_CONNECTED.load(core::sync::atomic::Ordering::Relaxed) {
+                    usb_hw.vbus.wait_for_low().await;
+                    Timer::after(Duration::from_millis(50)).await;
+                    if usb_hw.vbus.is_low() {
                         break;
                     }
                 }
             };
 
-            match embassy_futures::select::select(wait_conn, wait_disconn).await {
-                embassy_futures::select::Either::Second(_) => continue,
-                _ => {}
-            }
-
-            // Double check to be absolutely sure
-            if !hardware::USB_CONNECTED.load(core::sync::atomic::Ordering::Relaxed) {
-                continue;
-            }
-
-            info!("USB connected");
-            CMD_CHANNEL.send(Command::UsbConnected).await;
-
-            let rx_fut = async {
-                let mut buf = [0u8; 64];
+            let serial_fut = async {
+                let (mut sender, mut receiver) = serial.split();
                 loop {
-                    match receiver.read_packet(&mut buf).await {
-                        Ok(n) => {
-                            for &b in &buf[..n] {
-                                let _ = USB_RX_PIPE.try_write(&[b]);
+                    sender.wait_connection().await;
+                    info!("USB terminal connected");
+
+                    let rx_fut = async {
+                        let mut buf = [0u8; 64];
+                        loop {
+                            match receiver.read_packet(&mut buf).await {
+                                Ok(n) => {
+                                    for &b in &buf[..n] {
+                                        let _ = USB_RX_PIPE.try_write(&[b]);
+                                    }
+                                }
+                                Err(_) => break,
                             }
                         }
-                        Err(_) => break,
-                    }
-                }
-            };
+                    };
 
-            let tx_fut = async {
-                let mut buf = [0u8; 64];
-                loop {
-                    let n = USB_TX_PIPE.read(&mut buf).await;
-                    if n > 0 {
-                        if sender.write_packet(&buf[..n]).await.is_err() {
-                            break;
+                    let tx_fut = async {
+                        let mut buf = [0u8; 64];
+                        loop {
+                            let n = USB_TX_PIPE.read(&mut buf).await;
+                            if n > 0 {
+                                if sender.write_packet(&buf[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
                         }
-                    }
+                    };
+
+                    embassy_futures::select::select(rx_fut, tx_fut).await;
+                    info!("USB terminal disconnected");
                 }
             };
 
-            let disconnect_fut = async {
-                if !hardware::USB_CONNECTED.load(core::sync::atomic::Ordering::Relaxed) {
-                    return;
-                }
-                loop {
-                    hardware::USB_STATE_SIGNAL.wait().await;
-                    if !hardware::USB_CONNECTED.load(core::sync::atomic::Ordering::Relaxed) {
-                        break;
-                    }
-                }
-            };
-
-            embassy_futures::select::select3(rx_fut, tx_fut, disconnect_fut).await;
-            CMD_CHANNEL.send(Command::UsbDisconnected).await;
-            info!("USB disconnected");
+            embassy_futures::select::select(
+                wait_unplug,
+                embassy_futures::join::join(device.run(), serial_fut),
+            )
+            .await;
         }
-    })
-    .await;
+
+        hardware::USB_CONNECTED.store(false, core::sync::atomic::Ordering::Relaxed);
+        hardware::usb_hw_power_off();
+        drain_usb_pipes();
+        CMD_CHANNEL.send(Command::UsbDisconnected).await;
+        info!("USB VBUS lost on PB1, USB block powered off");
+    }
 }
 
 #[embassy_executor::task]

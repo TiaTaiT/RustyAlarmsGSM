@@ -375,7 +375,9 @@ where
 
     #[cfg(not(test))]
     fn write_usb(bytes: &[u8]) {
-        let _ = USB_TX_PIPE.try_write(bytes);
+        if crate::hardware::USB_CONNECTED.load(core::sync::atomic::Ordering::Relaxed) {
+            let _ = USB_TX_PIPE.try_write(bytes);
+        }
     }
 
     #[cfg(test)]

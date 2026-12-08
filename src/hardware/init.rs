@@ -1,5 +1,6 @@
 // /src/hardware/init.rs
 use embassy_stm32::adc::{Adc, AdcChannel};
+use embassy_stm32::exti::ExtiInput;
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::mode::Async;
 use embassy_stm32::peripherals::{ADC1, USB};
@@ -7,8 +8,7 @@ use embassy_stm32::rcc::mux;
 use embassy_stm32::rcc::{Hse, HseMode, Pll, PllDiv, PllMul, PllSource, Sysclk};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::usart::{Config as UartConfig, Uart};
-use embassy_stm32::usb::Driver as UsbDriver;
-use embassy_stm32::{adc, bind_interrupts, dma, usart, usb, Config};
+use embassy_stm32::{adc, bind_interrupts, dma, exti, usart, usb, Config};
 use static_cell::StaticCell;
 use defmt::info;
 
@@ -20,10 +20,11 @@ use super::modem::{ModemControl, ModemRx, ModemTx};
 #[cfg(feature = "receiver")]
 use super::relays::AlarmRelays;
 use super::sensors::SystemSensors;
-use super::usb::BoardUsbDriver;
+use super::usb::{usb_hw_power_off, UsbPeripherals};
 
-bind_interrupts!(struct Irqs {
+bind_interrupts!(pub struct Irqs {
     ADC1_COMP => adc::InterruptHandler<ADC1>;
+    EXTI0_1   => exti::InterruptHandler<embassy_stm32::interrupt::typelevel::EXTI0_1>;
     USART1    => usart::InterruptHandler<embassy_stm32::peripherals::USART1>;
     USART2    => usart::InterruptHandler<embassy_stm32::peripherals::USART2>;
     DMA1_CHANNEL2_3 => dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH2>, dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH3>;
@@ -44,7 +45,7 @@ pub struct Hardware {
     pub modem_ctrl: ModemControl,
     pub modem_tx: ModemTx,
     pub modem_rx: ModemRx,
-    pub usb_driver: Option<BoardUsbDriver>,
+    pub usb_peripherals: Option<UsbPeripherals>,
     pub _debug_uart: Uart<'static, Async>,
 }
 
@@ -53,9 +54,12 @@ pub fn init() -> Hardware {
     config.rcc.hse = Some(Hse { freq: Hertz::mhz(SYSCLK_MHZ), mode: HseMode::Oscillator });
     config.rcc.pll = Some(Pll { source: PllSource::HSE, div: PllDiv::DIV2, mul: PllMul::MUL4 });
     config.rcc.sys = Sysclk::PLL1_R;
+    // Keep HSI48 configured during RCC init so embassy-stm32 caches 48 MHz for USB,
+    // then immediately power it down until VBUS (PB1) goes high.
     config.rcc.mux.clk48sel = mux::Clk48sel::HSI48;
 
     let p = embassy_stm32::init(config);
+    usb_hw_power_off();
     info!("Hardware initialized! Clocked at {} MHz", SYSCLK_MHZ);
 
     let alarms_ctrl = AlarmsControl {
@@ -137,7 +141,12 @@ pub fn init() -> Hardware {
         ],
     };
 
-    let usb_driver = UsbDriver::new(p.USB, Irqs, p.PA12, p.PA11);
+    let usb_peripherals = UsbPeripherals {
+        usb: p.USB,
+        dp: p.PA12,
+        dm: p.PA11,
+        vbus: ExtiInput::new(p.PB1, p.EXTI1, Pull::None, Irqs),
+    };
 
     Hardware {
         sensors,
@@ -149,7 +158,7 @@ pub fn init() -> Hardware {
         modem_ctrl,
         modem_tx,
         modem_rx,
-        usb_driver: Some(usb_driver),
+        usb_peripherals: Some(usb_peripherals),
         _debug_uart,
     }
 }

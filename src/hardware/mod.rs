@@ -12,7 +12,7 @@ pub mod eeprom;
 
 pub use eeprom::Eeprom;
 pub use alarms::AlarmsControl;
-pub use init::{init, Hardware};
+pub use init::{init, Hardware, Irqs};
 pub use leds::StatusLeds;
 pub use modem::{ModemControl, ModemRx, ModemTx};
 pub use rtc_stm32::Stm32Rtc as RtcControl;
@@ -24,5 +24,7 @@ pub use traits::{LedInterface, ModemControlInterface, ModemRxInterface, ModemTxI
 pub use traits::RelayInterface;
 #[cfg(feature = "transmitter")]
 pub use traits::AlarmControlInterface;
-pub use usb::{build_usb, BoardUsbDriver, UsbResources, USB_CONNECTED, USB_STATE_SIGNAL};
+pub use usb::{
+    build_usb, usb_hw_power_off, usb_hw_power_on, UsbPeripherals, UsbResources, USB_CONNECTED,
+};
 
