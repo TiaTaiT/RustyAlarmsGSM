@@ -1,8 +1,9 @@
 // /src/sim800_logic.rs
-use heapless::String;
+use heapless::{String, Vec};
 
 use crate::constants::{DTMF_PACKET_LENGTH, MAX_PHONE_LENGTH};
-use crate::phone_book::PhoneBook;
+use crate::phone_book::{MAX_PHONE_COUNT, PhoneBook, numbers_match};
+use crate::sim800_parser::SimSlot;
 
 const DUPLICATE_ALARM_WINDOW_SEC: u64 = 120;
 
@@ -11,6 +12,13 @@ pub enum AlarmCallDecision {
     NoNumber,
     SkipDuplicate,
     PlaceCall { number: String<MAX_PHONE_LENGTH> },
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum AlarmTransmissionDecision {
+    NoNumber,
+    SkipDuplicate,
+    Transmit,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -45,6 +53,99 @@ impl Default for AlarmDedupState {
     }
 }
 
+/// Remembers the last working SIM slot and phone number to minimize active RF
+/// time on battery-powered transmitters (Variant 1).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct LastSuccessRoute {
+    pub sim: Option<SimSlot>,
+    pub number: Option<String<MAX_PHONE_LENGTH>>,
+}
+
+impl LastSuccessRoute {
+    pub const fn new() -> Self {
+        Self {
+            sim: None,
+            number: None,
+        }
+    }
+
+    pub fn record(&mut self, sim: SimSlot, number: &str) {
+        self.sim = Some(sim);
+        let mut s = String::new();
+        if s.push_str(number).is_ok() {
+            self.number = Some(s);
+        }
+    }
+
+    pub fn preferred_sim(&self) -> SimSlot {
+        self.sim.unwrap_or(SimSlot::Sim1)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FailoverPlan {
+    pub sim_order: Vec<SimSlot, 2>,
+    pub numbers: Vec<String<MAX_PHONE_LENGTH>, MAX_PHONE_COUNT>,
+}
+
+impl FailoverPlan {
+    pub fn is_empty(&self) -> bool {
+        self.sim_order.is_empty() || self.numbers.is_empty()
+    }
+}
+
+pub fn build_failover_plan(
+    book: &PhoneBook,
+    sim1_present: bool,
+    sim2_present: bool,
+    last_success: &LastSuccessRoute,
+) -> FailoverPlan {
+    let mut sim_order = Vec::<SimSlot, 2>::new();
+    let preferred = last_success.preferred_sim();
+    for sim in [preferred, preferred.other()] {
+        let present = match sim {
+            SimSlot::Sim1 => sim1_present,
+            SimSlot::Sim2 => sim2_present,
+        };
+        if present {
+            let _ = sim_order.push(sim);
+        }
+    }
+
+    let mut numbers = Vec::<String<MAX_PHONE_LENGTH>, MAX_PHONE_COUNT>::new();
+
+    // Put the last successful number first (if it still exists in the combined PhoneBook)
+    if let Some(last_num) = last_success.number.as_deref() {
+        if let Some(matched) = book.iter().find(|entry| numbers_match(entry, last_num)) {
+            let mut s = String::new();
+            if s.push_str(matched).is_ok() {
+                let _ = numbers.push(s);
+            }
+        }
+    }
+
+    // Append all remaining unique numbers in order
+    for entry in book.iter() {
+        if !numbers.iter().any(|existing| numbers_match(existing.as_str(), entry)) {
+            let mut s = String::new();
+            if s.push_str(entry).is_ok() {
+                let _ = numbers.push(s);
+            }
+        }
+    }
+
+    FailoverPlan { sim_order, numbers }
+}
+
+/// Software whitelist backed by the combined PhoneBook of inserted SIMs.
+/// If the phonebook is empty, all numbers are allowed to avoid lockout.
+pub fn is_number_authorized(book: &PhoneBook, number: &str) -> bool {
+    if book.is_empty() {
+        return true;
+    }
+    book.contains(number)
+}
+
 pub fn first_phonebook_number(book: &PhoneBook) -> Option<String<MAX_PHONE_LENGTH>> {
     let mut out = String::<MAX_PHONE_LENGTH>::new();
     out.push_str(book.get_first()?).ok()?;
@@ -65,6 +166,23 @@ pub fn decide_alarm_call(
         AlarmCallDecision::SkipDuplicate
     } else {
         AlarmCallDecision::PlaceCall { number }
+    }
+}
+
+pub fn decide_alarm_transmission(
+    book: &PhoneBook,
+    dedup: &AlarmDedupState,
+    dtmf: &str,
+    now: u64,
+) -> AlarmTransmissionDecision {
+    if book.is_empty() {
+        return AlarmTransmissionDecision::NoNumber;
+    }
+
+    if dedup.should_skip(dtmf, now) {
+        AlarmTransmissionDecision::SkipDuplicate
+    } else {
+        AlarmTransmissionDecision::Transmit
     }
 }
 

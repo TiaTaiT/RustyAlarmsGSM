@@ -472,6 +472,13 @@ async fn apply_logic_actions(
                 }
             }
             LogicAction::SendCommand(cmd) => {
+                #[cfg(feature = "transmitter")]
+                if matches!(
+                    cmd,
+                    LogicCommand::HandleIncomingCall { .. } | LogicCommand::SendFlashCallAck { .. }
+                ) {
+                    continue;
+                }
                 CMD_CHANNEL.send(map_logic_command(cmd.clone())).await;
             }
             LogicAction::BlinkAlarm3 => {
@@ -487,8 +494,15 @@ async fn apply_logic_actions(
                 rtc.set_time(*time);
             }
             LogicAction::SetWatchdog(timeout) => {
-                *watchdog_deadline = timeout
-                    .map(|secs| Instant::now() + Duration::from_secs(secs));
+                #[cfg(feature = "receiver")]
+                {
+                    *watchdog_deadline = timeout
+                        .map(|secs| Instant::now() + Duration::from_secs(secs));
+                }
+                #[cfg(not(feature = "receiver"))]
+                {
+                    let _ = timeout;
+                }
             }
             LogicAction::UpdateLocalAlarms(alarms) => {
                 #[cfg(feature = "transmitter")]
@@ -517,18 +531,26 @@ async fn apply_logic_actions(
 
 fn map_sim_event(event: SimEvent) -> LogicEvent {
     match event {
-        SimEvent::SmsReceived { number, message } => LogicEvent::SmsReceived { number, message },
-        SimEvent::CallReceived { number } => LogicEvent::CallReceived { number },
+        SimEvent::SmsReceived { sim, number, message } => {
+            LogicEvent::SmsReceived { sim, number, message }
+        }
+        SimEvent::CallReceived { sim, number } => LogicEvent::CallReceived { sim, number },
         SimEvent::DtmfReceived(c) => LogicEvent::DtmfReceived(c),
         SimEvent::CallEnded => LogicEvent::CallEnded,
         SimEvent::CallExecuted(success) => LogicEvent::CallExecuted(success),
+        SimEvent::SmsExecuted(success) => LogicEvent::SmsExecuted(success),
         SimEvent::TimeReceived(time) => LogicEvent::TimeReceived(time),
     }
 }
 
 fn map_logic_command(command: LogicCommand) -> Command {
     match command {
-        LogicCommand::HandleIncomingCall { phone_number } => Command::HandleIncomingCall { phone_number },
+        LogicCommand::HandleIncomingCall { sim, phone_number } => {
+            Command::HandleIncomingCall { sim, phone_number }
+        }
+        LogicCommand::SendFlashCallAck { sim, phone_number } => {
+            Command::SendFlashCallAck { sim, phone_number }
+        }
         LogicCommand::SendAlarmSms { message } => Command::SendAlarmSms { message },
         LogicCommand::CallAlarmWithDtmf { dtmf } => Command::CallAlarmWithDtmf { dtmf },
     }

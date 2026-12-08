@@ -105,11 +105,11 @@ pub struct Eeprom;
 
 impl Eeprom {
     pub fn read_alive_period() -> u32 {
-        90
+        0
     }
 
     pub fn read_alive_period_delay() -> u32 {
-        20
+        0
     }
 
     pub fn write_alive_period(_value: u32) {}

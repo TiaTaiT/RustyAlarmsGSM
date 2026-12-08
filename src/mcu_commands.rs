@@ -69,10 +69,7 @@ pub fn format_mcu_reply(snapshot: &SystemSnapshot, cmd: &str) -> String<128> {
             let _ = write!(reply, "\r\nTamper: {}\r\n", t);
         }
         "_alive" => {
-            #[cfg(not(test))]
-            let val = Eeprom::read_alive_period();
-            #[cfg(test)]
-            let val = 90;
+            let val = crate::app_logic::effective_alive_period_minutes();
             let _ = write!(reply, "\r\n{}\r\n", val);
         }
         c if c.starts_with("_alive=") => {
@@ -90,10 +87,7 @@ pub fn format_mcu_reply(snapshot: &SystemSnapshot, cmd: &str) -> String<128> {
         }
         #[cfg(feature = "receiver")]
         "_alivedelay" => {
-            #[cfg(not(test))]
-            let val = Eeprom::read_alive_period_delay();
-            #[cfg(test)]
-            let val = 20;
+            let val = crate::app_logic::effective_alive_period_delay_percent();
             let _ = write!(reply, "\r\n{}\r\n", val);
         }
         #[cfg(feature = "receiver")]

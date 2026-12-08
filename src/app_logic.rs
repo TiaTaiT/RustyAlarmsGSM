@@ -3,6 +3,7 @@ use crate::hardware::Eeprom;
 
 use crate::alarms_handler::{AlarmStack, AlarmTracker};
 use crate::constants::{
+    ALARMS_ACCUMULATE_PERIOD_SECONDS,
     ALARMS_CHANNELS_AMOUNT,
     ALARMS_MESSAGE_STRING_LENGTH,
     ALIVE_PERIOD_MINUTES,
@@ -11,15 +12,21 @@ use crate::constants::{
     RECEIVER_ALIVE_PERIOD_DELAY_PERCENT,
     SIM800_LINE_BUFFER_SIZE,
     SMS_DIVIDER,
-    SMS_PREFIX
+    SMS_PREFIX,
 };
 use crate::date_converter::format_gsm_time;
 use crate::gsm_time_converter::GsmTime;
+use crate::sim800_parser::SimSlot;
 use heapless::String as HeaplessString;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum LogicCommand {
     HandleIncomingCall {
+        sim: SimSlot,
+        phone_number: HeaplessString<{ crate::constants::MAX_PHONE_LENGTH }>,
+    },
+    SendFlashCallAck {
+        sim: SimSlot,
         phone_number: HeaplessString<{ crate::constants::MAX_PHONE_LENGTH }>,
     },
     SendAlarmSms {
@@ -33,15 +40,18 @@ pub enum LogicCommand {
 #[derive(Clone, PartialEq, Debug)]
 pub enum LogicEvent {
     SmsReceived {
+        sim: SimSlot,
         number: HeaplessString<{ crate::constants::MAX_PHONE_LENGTH }>,
         message: HeaplessString<SIM800_LINE_BUFFER_SIZE>,
     },
     CallReceived {
+        sim: SimSlot,
         number: HeaplessString<{ crate::constants::MAX_PHONE_LENGTH }>,
     },
     DtmfReceived(char),
     CallEnded,
     CallExecuted(bool),
+    SmsExecuted(bool),
     TimeReceived(GsmTime),
     LocalAlarmsChanged([bool; ALARMS_CHANNELS_AMOUNT]),
 }
@@ -51,6 +61,7 @@ pub struct LogicState {
     pub alarm_stack: AlarmStack,
     pub alive_countdown: u32,
     pub pending_dtmf: Option<String<DTMF_PACKET_LENGTH>>,
+    pub pending_sms: Option<String<SIM800_LINE_BUFFER_SIZE>>,
     pub retry_countdown: Option<u32>,
     pub pending_alive_message: bool,
 }
@@ -61,6 +72,7 @@ impl LogicState {
             alarm_stack: AlarmStack::new(),
             alive_countdown: 0,
             pending_dtmf: None,
+            pending_sms: None,
             retry_countdown: None,
             pending_alive_message: false,
         }
@@ -85,8 +97,14 @@ pub fn handle_event(
     let mut actions = heapless::Vec::new();
 
     match event {
-        LogicEvent::SmsReceived { message, .. } => {
+        LogicEvent::SmsReceived { sim, number, message } => {
             if let Some(alarm_str) = extract_alarm_payload(&message) {
+                // Queue Flash-Call ACK before relay visualization so the battery-powered
+                // transmitter gets confirmation immediately instead of waiting ~9s.
+                let _ = actions.push(LogicAction::SendCommand(LogicCommand::SendFlashCallAck {
+                    sim,
+                    phone_number: number,
+                }));
                 let _ = actions.push(LogicAction::Visualize(alarm_str));
                 let _ = actions.push(LogicAction::SetWatchdog(Some(get_watchdog_timeout_secs())));
             }
@@ -103,8 +121,9 @@ pub fn handle_event(
         LogicEvent::CallEnded => {
             dtmf_buffer.clear();
         }
-        LogicEvent::CallReceived { number } => {
+        LogicEvent::CallReceived { sim, number } => {
             let _ = actions.push(LogicAction::SendCommand(LogicCommand::HandleIncomingCall {
+                sim,
                 phone_number: number,
             }));
         }
@@ -113,8 +132,26 @@ pub fn handle_event(
                 state.pending_dtmf = None;
                 state.retry_countdown = None;
                 state.pending_alive_message = false;
+                state.alive_countdown = compute_alive_period_ticks(
+                    effective_alive_period_minutes(),
+                    ALARMS_ACCUMULATE_PERIOD_SECONDS,
+                );
                 let _ = actions.push(LogicAction::BlinkAlarm3);
             } else if state.pending_dtmf.is_some() {
+                state.retry_countdown = Some(CALLBACK_PERIOD_MINUTES);
+            }
+        }
+        LogicEvent::SmsExecuted(success) => {
+            if success {
+                state.pending_sms = None;
+                state.retry_countdown = None;
+                state.pending_alive_message = false;
+                state.alive_countdown = compute_alive_period_ticks(
+                    effective_alive_period_minutes(),
+                    ALARMS_ACCUMULATE_PERIOD_SECONDS,
+                );
+                let _ = actions.push(LogicAction::BlinkAlarm3);
+            } else if state.pending_sms.is_some() {
                 state.retry_countdown = Some(CALLBACK_PERIOD_MINUTES);
             }
         }
@@ -136,7 +173,11 @@ pub fn handle_sender_tick(
     current_time: Option<&GsmTime>,
 ) -> heapless::Vec<LogicAction, 2> {
     let mut actions = heapless::Vec::new();
-    let tick = state.alive_countdown <= 0;
+
+    if state.alive_countdown > 0 {
+        state.alive_countdown -= 1;
+    }
+    let tick = state.alive_countdown == 0;
 
     if let Some(countdown) = state.retry_countdown.as_mut() {
         if *countdown > 0 {
@@ -145,7 +186,8 @@ pub fn handle_sender_tick(
     }
 
     let should_retry = matches!(state.retry_countdown, Some(0));
-    let should_send_new = state.pending_dtmf.is_none()
+    let has_pending = state.pending_dtmf.is_some() || state.pending_sms.is_some();
+    let should_send_new = !has_pending
         && !state.pending_alive_message
         && (state.alarm_stack.has_changes() || tick);
 
@@ -153,18 +195,25 @@ pub fn handle_sender_tick(
         if let Some(dtmf) = state.pending_dtmf.clone() {
             state.retry_countdown = Some(CALLBACK_PERIOD_MINUTES);
             let _ = actions.push(LogicAction::SendCommand(LogicCommand::CallAlarmWithDtmf { dtmf }));
+        } else if let Some(message) = state.pending_sms.clone() {
+            state.retry_countdown = Some(CALLBACK_PERIOD_MINUTES);
+            let _ = actions.push(LogicAction::SendCommand(LogicCommand::SendAlarmSms { message }));
         } else {
             state.retry_countdown = None;
         }
     } else if should_send_new {
-        let bits = state.alarm_stack.export_bits();
-        let payload: String<DTMF_PACKET_LENGTH> = bits.iter().collect();
-        state.alive_countdown = Eeprom::read_alive_period() + 1;
-
-        state.alarm_stack.acknowledge_export();
+        let alive_ticks = compute_alive_period_ticks(
+            effective_alive_period_minutes(),
+            ALARMS_ACCUMULATE_PERIOD_SECONDS,
+        );
 
         if use_sms {
             if let Some(time) = current_time {
+                let bits = state.alarm_stack.export_bits();
+                let payload: String<DTMF_PACKET_LENGTH> = bits.iter().collect();
+                state.alarm_stack.acknowledge_export();
+                state.alive_countdown = alive_ticks;
+
                 let mut msg = String::<SIM800_LINE_BUFFER_SIZE>::new();
                 let time_buf = format_gsm_time(time);
                 use core::fmt::Write;
@@ -177,11 +226,19 @@ pub fn handle_sender_tick(
                     SMS_DIVIDER,
                     time_buf.as_str()
                 );
+                state.pending_sms = Some(msg.clone());
+                state.retry_countdown = None;
+                state.pending_alive_message = tick;
                 let _ = actions.push(LogicAction::SendCommand(LogicCommand::SendAlarmSms {
                     message: msg,
                 }));
             }
         } else {
+            let bits = state.alarm_stack.export_bits();
+            let payload: String<DTMF_PACKET_LENGTH> = bits.iter().collect();
+            state.alarm_stack.acknowledge_export();
+            state.alive_countdown = alive_ticks;
+
             state.pending_dtmf = Some(payload.clone());
             state.retry_countdown = None;
             state.pending_alive_message = tick;
@@ -189,10 +246,6 @@ pub fn handle_sender_tick(
                 dtmf: payload,
             }));
         }
-    }
-
-    if !tick {
-        state.alive_countdown -= 1;
     }
 
     actions
@@ -232,19 +285,43 @@ pub const fn map_logical_to_physical_index(logical_idx: usize) -> usize {
     }
 }
 
-fn get_watchdog_timeout_secs() -> u64 {
-    let mut alive_period = Eeprom::read_alive_period();
-    let mut alive_period_delay = Eeprom::read_alive_period_delay();
-
-    // Avoid potential division by zero or empty values if the EEPROM was cleared (reads as 0)
-    if alive_period == 0 {
-        // Return a safe default (e.g., 5 minutes in seconds)
-        alive_period = ALIVE_PERIOD_MINUTES;
+pub fn resolve_alive_period_minutes(raw_eeprom: u32) -> u32 {
+    if raw_eeprom == 0 {
+        ALIVE_PERIOD_MINUTES
+    } else {
+        raw_eeprom
     }
+}
 
-    if alive_period_delay == 0 {
-        alive_period_delay = 20 // percent
+pub fn resolve_alive_period_delay_percent(raw_eeprom: u32) -> u32 {
+    if raw_eeprom == 0 {
+        RECEIVER_ALIVE_PERIOD_DELAY_PERCENT
+    } else {
+        raw_eeprom
     }
+}
 
-    (alive_period as f32 * (1.0 + alive_period_delay as f32 / 100.0) * 60.0) as u64
+pub fn effective_alive_period_minutes() -> u32 {
+    resolve_alive_period_minutes(Eeprom::read_alive_period())
+}
+
+pub fn effective_alive_period_delay_percent() -> u32 {
+    resolve_alive_period_delay_percent(Eeprom::read_alive_period_delay())
+}
+
+pub fn compute_alive_period_ticks(alive_period_minutes: u32, frame_secs: u64) -> u32 {
+    let secs = alive_period_minutes as u64 * 60;
+    let ticks = secs / frame_secs.max(1);
+    ticks.max(1) as u32
+}
+
+pub fn compute_watchdog_timeout_secs(alive_period_minutes: u32, delay_percent: u32) -> u64 {
+    (alive_period_minutes as u64 * 60 * (100 + delay_percent as u64) + 99) / 100
+}
+
+pub fn get_watchdog_timeout_secs() -> u64 {
+    compute_watchdog_timeout_secs(
+        effective_alive_period_minutes(),
+        effective_alive_period_delay_percent(),
+    )
 }
